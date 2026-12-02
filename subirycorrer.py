@@ -13,8 +13,8 @@ except ImportError:
 
 def main():
     if len(sys.argv) != 3:
-        print("Uso: python subir_y_correr.py <puerto> <archivo.py>")
-        print("Ejemplo: python subir_y_correr.py /dev/cu.usbmodem101 cesto_ble.py")
+        print("Uso: python subirycorrer.py <puerto> <archivo.py>")
+        print("Ejemplo: python subirycorrer.py /dev/cu.usbmodem101 cesto_ble.py")
         sys.exit(1)
 
     puerto = sys.argv[1]

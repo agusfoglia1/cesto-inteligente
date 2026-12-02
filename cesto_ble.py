@@ -19,8 +19,10 @@ PIN_TRIG = 7
 PIN_ECHO = 4
 
 
-# Configuración del cesto
+# Parámetros de la prueba de banco
 UMBRAL_LLENO_CM = 8
+UMBRAL_DISPONIBLE_CM = 9
+VENTANA_MEDIANA = 3
 ANGULO_CERRADO = 0
 ANGULO_ABIERTO = 90
 INTERVALO_NOTIFICACION_MS = 1000
@@ -37,6 +39,7 @@ echo = Pin(PIN_ECHO, Pin.IN)
 pir = Pin(PIN_PIR, Pin.IN)
 
 trig.value(0)
+ultimas_distancias = []
 
 
 # Servo: señal en GPIO6, frecuencia de 50 Hz
@@ -62,15 +65,46 @@ def leer_distancia_cm():
     time.sleep_us(10)
     trig.value(0)
 
-    try:
-        duracion_us = time_pulse_us(echo, 1, 30000)
-    except OSError:
-        return None
-
+    # MicroPython devuelve -2 o -1 si se agota el timeout; no lanza
+    # OSError por esos dos casos.
+    duracion_us = time_pulse_us(echo, 1, 30000)
     if duracion_us <= 0:
         return None
 
     return duracion_us / 58.0
+
+
+def filtrar_distancia_cm(distancia):
+    """Devuelve la mediana de hasta las 3 últimas lecturas válidas."""
+    if distancia is None:
+        # No conservar muestras viejas después de una lectura sin eco.
+        ultimas_distancias.clear()
+        return None
+
+    ultimas_distancias.append(distancia)
+    if len(ultimas_distancias) > VENTANA_MEDIANA:
+        ultimas_distancias.pop(0)
+
+    ordenadas = sorted(ultimas_distancias)
+    centro = len(ordenadas) // 2
+    if len(ordenadas) % 2 == 0:
+        return (ordenadas[centro - 1] + ordenadas[centro]) / 2
+    return ordenadas[centro]
+
+
+def actualizar_estado(distancia, estado_anterior):
+    """Aplica histéresis: entra en LLENO a 8 cm y sale a partir de 9 cm."""
+    if distancia is None:
+        return estado_anterior
+
+    if estado_anterior == "LLENO":
+        if distancia >= UMBRAL_DISPONIBLE_CM:
+            return "DISPONIBLE"
+        return "LLENO"
+
+    if distancia <= UMBRAL_LLENO_CM:
+        return "LLENO"
+    return "DISPONIBLE"
 
 
 # BLE
@@ -154,7 +188,7 @@ ble.gatts_write(handle_estado, b"DISPONIBLE;--\x00")
 anunciar()
 
 estado_actual = "DISPONIBLE"
-tapa_abierta = False
+servo_abierto = False
 ultima_notificacion = time.ticks_ms()
 ultima_impresion = time.ticks_ms()
 
@@ -168,52 +202,48 @@ while True:
         anunciar()
 
     distancia = leer_distancia_cm()
+    distancia_filtrada = filtrar_distancia_cm(distancia)
 
-    # Determinar si el cesto está lleno
-    if distancia is not None:
-        if distancia <= UMBRAL_LLENO_CM:
-            nuevo_estado = "LLENO"
-        else:
-            nuevo_estado = "DISPONIBLE"
-
-        if nuevo_estado != estado_actual:
-            estado_actual = nuevo_estado
-            print("Estado:", estado_actual)
+    # Filtrado por mediana e histéresis de estado.
+    nuevo_estado = actualizar_estado(distancia_filtrada, estado_actual)
+    if nuevo_estado != estado_actual:
+        estado_actual = nuevo_estado
+        print("Estado:", estado_actual)
 
     # Abrir si hay movimiento y el cesto no está lleno
     hay_persona = pir.value() == 1
     debe_abrir = hay_persona and estado_actual != "LLENO"
 
-    if debe_abrir != tapa_abierta:
+    if debe_abrir != servo_abierto:
         if debe_abrir:
             mover_servo(ANGULO_ABIERTO)
-            print("Tapa abierta")
+            print("Servo ordenado a 90 grados")
         else:
             mover_servo(ANGULO_CERRADO)
-            print("Tapa cerrada")
+            print("Servo ordenado a 0 grados")
 
-        tapa_abierta = debe_abrir
+        servo_abierto = debe_abrir
 
     ahora = time.ticks_ms()
 
     # Enviar estado y distancia por BLE cada segundo
     if time.ticks_diff(ahora, ultima_notificacion) >= INTERVALO_NOTIFICACION_MS:
-        if distancia is None:
+        if distancia_filtrada is None:
             mensaje_ble = "{};SIN_ECO".format(estado_actual)
         else:
-            mensaje_ble = "{};{:.1f}".format(estado_actual, distancia)
+            mensaje_ble = "{};{:.1f}".format(estado_actual, distancia_filtrada)
 
         enviar_estado(mensaje_ble)
         ultima_notificacion = ahora
 
     # Mostrar distancia en la consola serial cada segundo
     if time.ticks_diff(ahora, ultima_impresion) >= 1000:
-        if distancia is None:
+        if distancia_filtrada is None:
             print("No se pudo leer la distancia")
         else:
             print(
                 "Distancia:",
-                round(distancia, 1),
+                round(distancia_filtrada, 1),
                 "cm |",
                 estado_actual
             )
